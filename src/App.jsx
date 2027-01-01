@@ -1,3 +1,4 @@
+import LiveSupabasePanel from './components/LiveSupabasePanel';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   ShoppingBag,
@@ -2580,6 +2581,7 @@ function OwnerPortalView({
           </div>
         </div>
       )}
+      <LiveSupabasePanel />
     </div>
   );
 }

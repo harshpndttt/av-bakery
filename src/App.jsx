@@ -1,9 +1,7 @@
-import LiveSupabasePanel from './components/LiveSupabasePanel';
 import React, { useState, useEffect, useMemo } from 'react';
 import {
   ShoppingBag,
   Search,
-  User,
   ShieldCheck,
   Store,
   Clock,
@@ -16,10 +14,9 @@ import {
   CreditCard,
   Banknote,
   MapPin,
-  Phone,
   Package,
   BarChart3,
-  Download,
+  LogIn,
   LogOut,
   ChevronRight,
   AlertCircle,
@@ -30,7 +27,6 @@ import {
   Printer,
   Share2,
   Heart,
-  RotateCcw,
   Star,
   Bell,
   PartyPopper,
@@ -63,6 +59,16 @@ import {
   CartesianGrid,
   Legend
 } from 'recharts';
+import {
+  signUpCustomer,
+  signInUser,
+  signOutUser,
+  getCurrentUserProfile,
+  placeCodOrder,
+  fetchOrders,
+  updateOrderStatus,
+  subscribeToOrders
+} from './services/bakeryApi';
 
 // ==========================================
 // CONSTANTS, AREAS, COUPONS & HELPERS
@@ -90,7 +96,6 @@ const PICKUP_SLOTS = [
   '6:00 PM - 8:00 PM'
 ];
 
-// Bug Fix #3: Dynamic Area-Based Delivery Fee (No fixed ₹40)
 const MATHURA_AREAS = [
   { id: 'pickup', label: 'Store Pickup (Township)', pincode: '281006', fee: 0, eta: '25-30 mins' },
   { id: 'township', label: 'Township, Mathura', pincode: '281006', fee: 20, eta: '30-45 mins' },
@@ -99,7 +104,6 @@ const MATHURA_AREAS = [
   { id: 'vrindavan', label: 'Vrindavan, Mathura', pincode: '281121', fee: 70, eta: '60-80 mins' }
 ];
 
-// Bug Fix #4: Strict Coupon Rules
 const COUPONS = {
   FIRST10: {
     code: 'FIRST10',
@@ -122,15 +126,15 @@ const COUPONS = {
 const ROLE_PERMISSIONS = {
   owner: {
     label: 'Owner (Full Access)',
-    tabs: ['kds', 'queue', 'pos', 'batch', 'customers', 'refunds', 'reports', 'specs']
+    tabs: ['live', 'kds', 'queue', 'pos', 'batch', 'customers', 'refunds', 'reports', 'specs']
   },
   manager: {
     label: 'Manager',
-    tabs: ['kds', 'queue', 'batch', 'customers', 'refunds']
+    tabs: ['live', 'kds', 'queue', 'batch', 'customers', 'refunds']
   },
   cashier: {
     label: 'Cashier',
-    tabs: ['kds', 'pos']
+    tabs: ['live', 'kds', 'pos']
   }
 };
 
@@ -144,7 +148,6 @@ const daysAgoISO = (n) => {
   return d.toISOString();
 };
 
-// Bug Fix #6: Collision-free unique Order ID generator (AVB-YYYYMMDD-XXXX)
 const generateUniqueOrderId = () => {
   const d = new Date();
   const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
@@ -154,7 +157,6 @@ const generateUniqueOrderId = () => {
   return `AVB-${ymd}-${rand}${suffix}`;
 };
 
-// Bug Fix #7: Image Upload Validation (JPEG/PNG/WebP, <= 2MB)
 const validateImageFile = (file) => {
   if (!file) return { ok: false, error: 'No file selected.' };
   const allowed = ['image/jpeg', 'image/png', 'image/webp'];
@@ -526,7 +528,7 @@ const INITIAL_ORDERS = [
     ],
     subtotal: 570,
     comboDiscount: 0,
-    couponCode: '',useState,
+    couponCode: '',
     discount: 0,
     loyaltyRedeemed: 0,
     deliveryFee: 35,
@@ -559,6 +561,13 @@ const INITIAL_EXPENSES = [
 // ==========================================
 
 export default function App() {
+  const [authSession, setAuthSession] = useState(null);
+  const [liveOrders, setLiveOrders] = useState([]);
+  const [redirectAfterLogin, setRedirectAfterLogin] = useState('storefront');
+
+  const isLoggedIn = Boolean(authSession?.user);
+  const isStaffUser = ['owner', 'manager', 'cashier'].includes(authSession?.profile?.role);
+
   const [darkMode, setDarkMode] = useState(() => loadStorage('av3_dark', false));
   const [storePaused, setStorePaused] = useState(() => loadStorage('av3_paused', false));
   const [products, setProducts] = useState(() => loadStorage('av3_products', INITIAL_PRODUCTS));
@@ -570,20 +579,16 @@ export default function App() {
   const [cart, setCart] = useState(() => loadStorage('av3_cart', []));
   const [favorites, setFavorites] = useState(() => loadStorage('av3_favs', ['p1']));
   const [recentlyViewed, setRecentlyViewed] = useState(() => loadStorage('av3_recent', []));
-  const [activeCustomerId, setActiveCustomerId] = useState(() => loadStorage('av3_active_cust', null));
-  const [ownerAuth, setOwnerAuth] = useState(() => loadStorage('av3_owner', { loggedIn: false, role: 'owner' }));
   const [soundEnabled, setSoundEnabled] = useState(() => loadStorage('av3_sound', true));
 
-  // Navigation & Direct Buy Now State (Bug Fix #2)
   const [activeView, setActiveView] = useState('storefront');
   const [selectedProductId, setSelectedProductId] = useState(null);
   const [directCheckoutItems, setDirectCheckoutItems] = useState(null);
   const [lastPlacedOrder, setLastPlacedOrder] = useState(null);
-  const [ownerTab, setOwnerTab] = useState('kds');
+  const [ownerTab, setOwnerTab] = useState('live');
   const [selectedCategory, setSelectedCategory] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
 
-  // UI Feedback
   const [isCartOpen, setIsCartOpen] = useState(false);
   const [addedBtnIds, setAddedBtnIds] = useState({});
   const [cartPop, setCartPop] = useState(false);
@@ -600,21 +605,67 @@ export default function App() {
   useEffect(() => { localStorage.setItem('av3_cart', JSON.stringify(cart)); }, [cart]);
   useEffect(() => { localStorage.setItem('av3_favs', JSON.stringify(favorites)); }, [favorites]);
   useEffect(() => { localStorage.setItem('av3_recent', JSON.stringify(recentlyViewed)); }, [recentlyViewed]);
-  useEffect(() => { localStorage.setItem('av3_active_cust', JSON.stringify(activeCustomerId)); }, [activeCustomerId]);
-  useEffect(() => { localStorage.setItem('av3_owner', JSON.stringify(ownerAuth)); }, [ownerAuth]);
   useEffect(() => { localStorage.setItem('av3_sound', JSON.stringify(soundEnabled)); }, [soundEnabled]);
-
-  const activeCustomer = useMemo(
-    () => customers.find((c) => c.id === activeCustomerId) || null,
-    [customers, activeCustomerId]
-  );
 
   const showToast = (message, type = 'success') => {
     setToast({ message, type, id: Date.now() });
     setTimeout(() => setToast(null), 3500);
   };
 
+  const refreshAuthAndOrders = async () => {
+    try {
+      const current = await getCurrentUserProfile();
+      setAuthSession(current);
+      if (current) {
+        const data = await fetchOrders();
+        setLiveOrders(data);
+      } else {
+        setLiveOrders([]);
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  useEffect(() => {
+    refreshAuthAndOrders();
+  }, []);
+
+  useEffect(() => {
+    if (!authSession) return;
+    const unsub = subscribeToOrders({
+      onNewOrder: (newOrder) => {
+        setLiveOrders((prev) => [newOrder, ...prev]);
+        if (soundEnabled) playOrderChime();
+        showToast(`New live order: ${newOrder.order_code || 'Order'}`, 'celebrate');
+      },
+      onOrderUpdated: (updated) => {
+        setLiveOrders((prev) => prev.map((o) => (o.id === updated.id ? { ...o, ...updated } : o)));
+      }
+    });
+    return unsub;
+  }, [authSession, soundEnabled]);
+
+  const activeCustomer = useMemo(() => {
+    if (!authSession?.profile) return null;
+    const existing = customers.find((c) => c.phone === authSession.profile.phone);
+    return {
+      id: authSession.user.id,
+      name: authSession.profile.full_name || 'Customer',
+      phone: authSession.profile.phone || '',
+      loyaltyPoints: existing?.loyaltyPoints || 0,
+      addresses: existing?.addresses || []
+    };
+  }, [authSession, customers]);
+
   const navigate = (view, productId = null) => {
+    if (view === 'checkout' && !isLoggedIn) {
+      setRedirectAfterLogin('checkout');
+      showToast('Please login first to place an order', 'error');
+      setActiveView('login');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     if (view !== 'checkout') setDirectCheckoutItems(null);
     if (productId) {
       setSelectedProductId(productId);
@@ -622,6 +673,14 @@ export default function App() {
     }
     setActiveView(view);
     window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const handleRealLogout = async () => {
+    await signOutUser();
+    setAuthSession(null);
+    setLiveOrders([]);
+    navigate('storefront');
+    showToast('Logged out successfully');
   };
 
   const buildCartItem = (product, options = {}) => {
@@ -658,7 +717,6 @@ export default function App() {
 
   const addToCart = (product, options = {}) => {
     const newItem = buildCartItem(product, options);
-    // Atomic stock check on add-to-cart (Bug Fix #6)
     if (!newItem.isPreOrder) {
       const existingQty = cart
         .filter((i) => i.id === product.id && !i.isPreOrder)
@@ -707,11 +765,17 @@ export default function App() {
     );
   };
 
-  // Bug Fix #2: Buy Now passes intended items directly to Checkout (zero stale cart bug)
   const handleBuyNow = (product, options, extras = []) => {
     const primary = buildCartItem(product, options);
     const extraItems = extras.map((ex) => buildCartItem(ex, { qty: 1 }));
     setDirectCheckoutItems([primary, ...extraItems]);
+    if (!isLoggedIn) {
+      setRedirectAfterLogin('checkout');
+      showToast('Please login first to place your order', 'error');
+      setActiveView('login');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+      return;
+    }
     setActiveView('checkout');
     window.scrollTo({ top: 0, behavior: 'smooth' });
   };
@@ -740,8 +804,14 @@ export default function App() {
     );
   };
 
-  // Bug Fix #6: Atomic pre-order stock validation before order creation
-  const handlePlaceOrder = (details, itemsToOrder) => {
+  const handlePlaceOrder = async (details, itemsToOrder) => {
+    if (!isLoggedIn) {
+      setRedirectAfterLogin('checkout');
+      showToast('Please login first to place your order', 'error');
+      setActiveView('login');
+      return;
+    }
+
     for (const item of itemsToOrder) {
       if (!item.isPreOrder) {
         const prod = products.find((p) => p.id === item.id);
@@ -755,84 +825,83 @@ export default function App() {
       }
     }
 
-    const newId = generateUniqueOrderId();
-    const isPriority = details.paymentMethod.startsWith('Online');
-    const earnedPoints = Math.floor(details.grandTotal / 100);
+    try {
+      const dbOrder = await placeCodOrder({
+        customerId: authSession.user.id,
+        customerName: details.name,
+        customerPhone: details.phone,
+        fulfillmentType: details.type === 'Pickup' ? 'pickup' : 'delivery',
+        deliveryArea: details.type === 'Pickup' ? null : details.areaLabel,
+        deliveryAddress: details.type === 'Pickup' ? 'Store Pickup - Township, Mathura' : details.address,
+        scheduledDate: details.scheduledDate,
+        scheduledSlot: details.slot,
+        subtotal: details.subtotal,
+        comboDiscount: details.comboDiscount,
+        couponCode: details.couponCode || null,
+        couponDiscount: details.discount,
+        deliveryFee: details.deliveryFee,
+        totalAmount: details.grandTotal,
+        items: itemsToOrder.map((it) => ({
+          name: it.name,
+          variant: it.weight,
+          flavor: it.flavor,
+          isEggless: it.eggType !== 'With Egg',
+          cakeMessage: it.message,
+          qty: it.qty,
+          price: it.price
+        }))
+      });
 
-    const newOrder = {
-      id: newId,
-      customerId: activeCustomer ? activeCustomer.id : `guest-${details.phone}`,
-      customerName: details.name,
-      customerPhone: details.phone,
-      type: details.type,
-      areaId: details.areaId,
-      areaLabel: details.areaLabel,
-      address: details.type === 'Pickup' ? 'Store Pickup - Township, Mathura' : details.address,
-      scheduledDate: details.scheduledDate,
-      slot: details.slot,
-      items: itemsToOrder,
-      subtotal: details.subtotal,
-      comboDiscount: details.comboDiscount,
-      couponCode: details.couponCode,
-      discount: details.discount,
-      loyaltyRedeemed: details.loyaltyRedeemed,
-      deliveryFee: details.deliveryFee,
-      tax: details.tax,
-      total: details.grandTotal,
-      paymentMethod: details.paymentMethod,
-      utr: details.utr || '',
-      paymentStatus: isPriority ? 'Paid' : 'Unpaid',
-      isPriority,
-      status: 'Pending',
-      refundStatus: null,
-      cancelReason: '',
-      createdAt: new Date().toISOString()
-    };
+      const orderId = dbOrder?.order_code || generateUniqueOrderId();
+      const newOrder = {
+        id: orderId,
+        customerId: authSession.user.id,
+        customerName: details.name,
+        customerPhone: details.phone,
+        type: details.type,
+        areaId: details.areaId,
+        areaLabel: details.areaLabel,
+        address: details.type === 'Pickup' ? 'Store Pickup - Township, Mathura' : details.address,
+        scheduledDate: details.scheduledDate,
+        slot: details.slot,
+        items: itemsToOrder,
+        subtotal: details.subtotal,
+        comboDiscount: details.comboDiscount,
+        couponCode: details.couponCode,
+        discount: details.discount,
+        loyaltyRedeemed: details.loyaltyRedeemed,
+        deliveryFee: details.deliveryFee,
+        tax: details.tax,
+        total: details.grandTotal,
+        paymentMethod: 'Pay at Pickup / COD',
+        utr: '',
+        paymentStatus: 'Unpaid',
+        isPriority: false,
+        status: 'Pending',
+        refundStatus: null,
+        cancelReason: '',
+        createdAt: new Date().toISOString()
+      };
 
-    deductStock(itemsToOrder);
-    setOrders((prev) => [newOrder, ...prev]);
+      deductStock(itemsToOrder);
+      setOrders((prev) => [newOrder, ...prev]);
+      await refreshAuthAndOrders();
 
-    // Update customer DB & Loyalty points
-    if (activeCustomer) {
-      setCustomers((prev) =>
-        prev.map((c) =>
-          c.id === activeCustomer.id
-            ? { ...c, loyaltyPoints: Math.max(0, c.loyaltyPoints - details.loyaltyRedeemed) + earnedPoints }
-            : c
-        )
-      );
-    } else if (!customers.some((c) => c.phone === details.phone)) {
-      setCustomers((prev) => [
-        ...prev,
-        {
-          id: `cust-${Date.now()}`,
-          name: details.name,
-          phone: details.phone,
-          loyaltyPoints: earnedPoints,
-          addresses: details.type === 'Delivery'
-            ? [{ id: `addr-${Date.now()}`, label: 'Saved', areaId: details.areaId, detail: details.address }]
-            : []
-        }
-      ]);
+      if (directCheckoutItems) {
+        setDirectCheckoutItems(null);
+      } else {
+        setCart([]);
+      }
+
+      setLastPlacedOrder(newOrder);
+      showToast(`Order ${orderId} placed!`, 'celebrate');
+      setActiveView('order-success');
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    } catch (err) {
+      showToast(err.message || 'Could not place order. Check Supabase permissions.', 'error');
     }
-
-    if (directCheckoutItems) {
-      setDirectCheckoutItems(null);
-    } else {
-      setCart([]);
-    }
-
-    setLastPlacedOrder(newOrder);
-    if (isPriority && soundEnabled) playOrderChime();
-    showToast(
-      isPriority ? `PRIORITY #1 Order ${newId} Confirmed!` : `Order ${newId} placed!`,
-      isPriority ? 'celebrate' : 'success'
-    );
-    setActiveView('order-success');
-    window.scrollTo({ top: 0, behavior: 'smooth' });
   };
 
-  // Bug Fix #5: Verified-Purchaser-Only Review helper
   const isVerifiedBuyer = (productId) => {
     if (!activeCustomer) return false;
     return orders.some(
@@ -863,11 +932,17 @@ export default function App() {
 
   const handleAddAddress = (addr) => {
     if (!activeCustomer) return;
-    setCustomers((prev) =>
-      prev.map((c) =>
-        c.id === activeCustomer.id ? { ...c, addresses: [...c.addresses, { id: `addr-${Date.now()}`, ...addr }] } : c
-      )
-    );
+    setCustomers((prev) => {
+      const exists = prev.some((c) => c.phone === activeCustomer.phone);
+      if (exists) {
+        return prev.map((c) =>
+          c.phone === activeCustomer.phone
+            ? { ...c, addresses: [...c.addresses, { id: `addr-${Date.now()}`, ...addr }] }
+            : c
+        );
+      }
+      return [...prev, { ...activeCustomer, addresses: [{ id: `addr-${Date.now()}`, ...addr }] }];
+    });
     showToast('New address saved to profile.');
   };
 
@@ -970,10 +1045,11 @@ export default function App() {
             })}
           </nav>
 
+          {/* Header Right Actions: Dark Mode -> Login/Logout -> Cart */}
           <div className="flex items-center gap-2">
-            {activeCustomer && (
+            {isLoggedIn && (
               <span className="hidden md:inline-flex items-center gap-1 px-2.5 py-1 rounded-xl bg-amber-500/15 text-amber-600 text-[11px] font-bold">
-                <Award className="w-3.5 h-3.5" /> {activeCustomer.loyaltyPoints} pts
+                <Award className="w-3.5 h-3.5" /> {authSession.profile?.full_name?.split(' ')[0]}
               </span>
             )}
             <button
@@ -982,6 +1058,23 @@ export default function App() {
               title="Toggle Theme"
             >
               {darkMode ? <Sun className="w-4 h-4" /> : <Moon className="w-4 h-4" />}
+            </button>
+            <button
+              onClick={() => (isLoggedIn ? handleRealLogout() : navigate('login'))}
+              className={`flex items-center gap-1.5 px-3 py-2 rounded-xl border text-xs sm:text-sm font-bold transition ${darkMode ? 'bg-amber-950/60 border-amber-200/15 text-amber-100 hover:bg-amber-900/50' : 'bg-white border-amber-900/10 text-amber-900 hover:bg-amber-50'}`}
+              title={isLoggedIn ? `Logout (${authSession.profile?.full_name})` : 'Login / Sign Up'}
+            >
+              {isLoggedIn ? (
+                <>
+                  <LogOut className="w-4 h-4" />
+                  <span className="hidden sm:inline">Logout</span>
+                </>
+              ) : (
+                <>
+                  <LogIn className="w-4 h-4" />
+                  <span className="hidden sm:inline">Login</span>
+                </>
+              )}
             </button>
             <button
               onClick={() => setIsCartOpen(true)}
@@ -1018,6 +1111,24 @@ export default function App() {
 
       {/* MAIN CONTENT */}
       <main className="max-w-7xl mx-auto px-4 sm:px-6 py-6 pb-20">
+        {activeView === 'login' && (
+          <div className="page-enter">
+            <AuthPage
+              onAuthSuccess={async () => {
+                await refreshAuthAndOrders();
+                const target = redirectAfterLogin || 'storefront';
+                setRedirectAfterLogin('storefront');
+                setActiveView(target);
+                showToast('Welcome! You are logged in.');
+              }}
+              onBack={() => navigate('storefront')}
+              darkMode={darkMode}
+              glassCard={glassCard}
+              mutedText={mutedText}
+            />
+          </div>
+        )}
+
         {activeView === 'storefront' && (
           <div className="page-enter">
             <StorefrontView
@@ -1131,31 +1242,21 @@ export default function App() {
         {activeView === 'my-orders' && (
           <div className="page-enter">
             <MyOrdersPage
-              customer={activeCustomer}
-              customers={customers}
-              orders={orders}
-              onLogin={(custId) => {
-                setActiveCustomerId(custId);
-                const c = customers.find((x) => x.id === custId);
-                showToast(`Signed in as ${c?.name}`);
+              authSession={authSession}
+              liveOrders={liveOrders}
+              onGoLogin={() => {
+                setRedirectAfterLogin('my-orders');
+                navigate('login');
               }}
-              onLogout={() => {
-                setActiveCustomerId(null);
-                showToast('Signed out. Orders are now private.');
-              }}
+              onLogout={handleRealLogout}
               onReorder={(order) => {
-                order.items.forEach((it) => {
-                  const found = products.find((p) => p.id === it.id);
-                  if (found) addToCart(found, { weight: it.weight, flavor: it.flavor, eggType: it.eggType, message: it.message, qty: it.qty });
+                const list = order.order_items || order.items || [];
+                list.forEach((it) => {
+                  const found = products.find((p) => p.name === (it.product_name || it.name));
+                  if (found) addToCart(found, { qty: it.quantity || it.qty || 1 });
                 });
                 setIsCartOpen(true);
               }}
-              onViewInvoice={(order) => {
-                setLastPlacedOrder(order);
-                setActiveView('order-success');
-                window.scrollTo({ top: 0, behavior: 'smooth' });
-              }}
-              darkMode={darkMode}
               glassCard={glassCard}
               mutedText={mutedText}
             />
@@ -1165,8 +1266,15 @@ export default function App() {
         {activeView === 'owner' && (
           <div className="page-enter">
             <OwnerPortalView
-              ownerAuth={ownerAuth}
-              setOwnerAuth={setOwnerAuth}
+              authSession={authSession}
+              isStaffUser={isStaffUser}
+              liveOrders={liveOrders}
+              onRefreshLiveOrders={refreshAuthAndOrders}
+              onGoLogin={() => {
+                setRedirectAfterLogin('owner');
+                navigate('login');
+              }}
+              onLogout={handleRealLogout}
               ownerTab={ownerTab}
               setOwnerTab={setOwnerTab}
               storePaused={storePaused}
@@ -1192,7 +1300,7 @@ export default function App() {
           </div>
         )}
       </main>
-       <LiveSupabasePanel cart={cart} onClearCart={() => setCart([])} />
+
       <footer className={`border-t py-6 px-4 text-center text-xs ${darkMode ? 'border-amber-200/10 bg-black/20 text-amber-100/60' : 'border-amber-900/10 bg-white/60 text-amber-900/70'}`}>
         <p className="font-semibold">A V Bakery & Confectionary • Township, Mathura (UP 281006)</p>
         <p className="mt-1">100% Pure Eggless Options • Open Daily 8:00 AM – 10:00 PM • +91 98765 43210</p>
@@ -1228,6 +1336,133 @@ export default function App() {
           </div>
         </div>
       )}
+    </div>
+  );
+}
+
+// ==========================================
+// DEDICATED SUPABASE AUTH PAGE (LOGIN / SIGN UP)
+// ==========================================
+
+function AuthPage({ onAuthSuccess, onBack, darkMode, glassCard, mutedText }) {
+  const [mode, setMode] = useState('login');
+  const [fullName, setFullName] = useState('');
+  const [phone, setPhone] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
+
+  const handleSubmit = async (e) => {
+    e.preventDefault();
+    setErrorMsg('');
+    setLoading(true);
+    try {
+      if (mode === 'signup') {
+        await signUpCustomer({ fullName, phone, email, password });
+      } else {
+        await signInUser({ email, password });
+      }
+      await onAuthSuccess();
+    } catch (err) {
+      setErrorMsg(err.message || 'Authentication failed.');
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  return (
+    <div className="max-w-md mx-auto my-8 space-y-4">
+      <button onClick={onBack} className={`inline-flex items-center gap-1.5 text-sm font-bold hover:text-amber-600 ${mutedText}`}>
+        <ArrowLeft className="w-4 h-4" /> Back to Storefront
+      </button>
+
+      <div className={`rounded-3xl border p-8 shadow-xl space-y-5 ${glassCard}`}>
+        <div className="text-center space-y-1">
+          <div className="w-14 h-14 mx-auto rounded-2xl bg-gradient-to-br from-[#2C1A12] to-[#7A4B2A] flex items-center justify-center text-amber-100 mb-2">
+            <Lock className="w-7 h-7" />
+          </div>
+          <h1 className="font-serif-display text-2xl font-bold">
+            {mode === 'login' ? 'Sign In' : 'Create Customer Account'}
+          </h1>
+          <p className={`text-xs ${mutedText}`}>
+            {mode === 'login'
+              ? 'Login with your customer or shop owner account.'
+              : 'Sign up to place orders and track them live.'}
+          </p>
+        </div>
+
+        <div className="grid grid-cols-2 gap-2">
+          <button
+            type="button"
+            onClick={() => { setMode('login'); setErrorMsg(''); }}
+            className={`py-2 rounded-xl text-xs font-bold border ${mode === 'login' ? 'bg-amber-600 text-white border-amber-600' : 'border-amber-500/20'}`}
+          >
+            Login
+          </button>
+          <button
+            type="button"
+            onClick={() => { setMode('signup'); setErrorMsg(''); }}
+            className={`py-2 rounded-xl text-xs font-bold border ${mode === 'signup' ? 'bg-amber-600 text-white border-amber-600' : 'border-amber-500/20'}`}
+          >
+            New Sign Up
+          </button>
+        </div>
+
+        {errorMsg && (
+          <div className="p-3 rounded-xl bg-rose-500/15 border border-rose-500/30 text-rose-500 text-xs font-bold">
+            {errorMsg}
+          </div>
+        )}
+
+        <form onSubmit={handleSubmit} className="space-y-3">
+          {mode === 'signup' && (
+            <>
+              <input
+                type="text"
+                required
+                placeholder="Full Name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}
+              />
+              <input
+                type="tel"
+                required
+                maxLength={10}
+                placeholder="10-digit Mobile Number"
+                value={phone}
+                onChange={(e) => setPhone(e.target.value)}
+                className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}
+              />
+            </>
+          )}
+          <input
+            type="email"
+            required
+            placeholder="Email address"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}
+          />
+          <input
+            type="password"
+            required
+            minLength={6}
+            placeholder="Password (min 6 chars)"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            className={`w-full px-3.5 py-2.5 rounded-xl border text-sm ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}
+          />
+          <button
+            disabled={loading}
+            type="submit"
+            className="w-full py-3 rounded-2xl bg-gradient-to-r from-amber-600 to-amber-700 hover:from-amber-700 hover:to-amber-800 text-white font-bold text-sm shadow-lg"
+          >
+            {loading ? 'Please wait...' : mode === 'login' ? 'Sign In' : 'Create Account'}
+          </button>
+        </form>
+      </div>
     </div>
   );
 }
@@ -1364,7 +1599,6 @@ function StorefrontView({
         ))}
       </div>
 
-      {/* Recently Viewed Strip */}
       {recentlyViewed.length > 0 && (
         <section className={`rounded-3xl border p-5 space-y-3 ${glassCard}`}>
           <h3 className="font-bold text-sm flex items-center gap-2"><History className="w-4 h-4 text-amber-600" /> Recently Viewed</h3>
@@ -1400,7 +1634,7 @@ function PartyView({ products, addedBtnIds, onOpenProduct, onQuickAdd, glassCard
 }
 
 // ==========================================
-// PRODUCT DETAIL PAGE (VERIFIED REVIEWS + IMAGE VALIDATION + BUY NOW FIX)
+// PRODUCT DETAIL PAGE
 // ==========================================
 
 function ProductDetailPage({
@@ -1532,7 +1766,6 @@ function ProductDetailPage({
             </div>
           )}
 
-          {/* Area Delivery Estimate */}
           <div className={`p-3 rounded-2xl border space-y-2 ${darkMode ? 'bg-black/20 border-amber-200/10' : 'bg-amber-50/70 border-amber-900/10'}`}>
             <select value={selectedAreaId} onChange={(e) => setSelectedAreaId(e.target.value)} className={`w-full px-3 py-1.5 rounded-xl border text-xs font-semibold ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}>
               {MATHURA_AREAS.map((a) => <option key={a.id} value={a.id}>{a.label} ({a.pincode}) — ₹{a.fee}</option>)}
@@ -1558,7 +1791,6 @@ function ProductDetailPage({
         </div>
       </div>
 
-      {/* Frequently Bought Together */}
       <section className={`rounded-3xl border p-6 space-y-3 ${glassCard}`}>
         <h2 className="font-bold text-base flex items-center gap-2"><PartyPopper className="w-4 h-4 text-amber-600" /> Add Party Essentials</h2>
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-3">
@@ -1575,7 +1807,6 @@ function ProductDetailPage({
         </div>
       </section>
 
-      {/* Verified-Purchaser-Only Reviews (Bug Fix #5) */}
       <div className={`rounded-3xl border p-6 space-y-4 ${glassCard}`}>
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h3 className="font-bold text-base">Customer Reviews ({reviews.length})</h3>
@@ -1597,7 +1828,7 @@ function ProductDetailPage({
             <Lock className="w-4 h-4 shrink-0" />
             {customer
               ? 'Only customers who have a Completed order for this product can submit a review.'
-              : 'Log in under "My Orders" with an account that completed an order for this item to write a review.'}
+              : 'Log in with an account that completed an order for this item to write a review.'}
           </div>
         )}
 
@@ -1622,7 +1853,7 @@ function ProductDetailPage({
 }
 
 // ==========================================
-// COMBO BOX BUILDER (BUG FIX #8: PRESERVED DISCOUNT BREAKDOWN)
+// COMBO BOX BUILDER
 // ==========================================
 
 function ComboBoxBuilderView({ products, onAddBundle, glassCard, mutedText }) {
@@ -1761,8 +1992,6 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
   const [appliedCoupon, setAppliedCoupon] = useState(null);
   const [couponMsg, setCouponMsg] = useState('');
   const [redeemPoints, setRedeemPoints] = useState(false);
-  const [paymentMethod, setPaymentMethod] = useState('Online (UPI)');
-  const [utr, setUtr] = useState('');
   const [err, setErr] = useState('');
 
   const subtotal = useMemo(() => items.reduce((s, i) => s + i.price * i.qty, 0), [items]);
@@ -1772,7 +2001,6 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
   const areaObj = MATHURA_AREAS.find((a) => a.id === (type === 'Pickup' ? 'pickup' : areaId)) || MATHURA_AREAS[1];
   const deliveryFee = type === 'Pickup' ? 0 : areaObj.fee;
 
-  // Bug Fix #4: Strict Coupon Validation (min subtotal + first-order eligibility)
   const applyCoupon = () => {
     const code = couponInput.trim().toUpperCase();
     const rule = COUPONS[code];
@@ -1847,8 +2075,8 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
       deliveryFee,
       tax,
       grandTotal,
-      paymentMethod,
-      utr
+      paymentMethod: 'Pay at Pickup / COD',
+      utr: ''
     });
   };
 
@@ -1909,7 +2137,7 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
           </div>
 
           <div className={`rounded-3xl border p-6 space-y-3 ${glassCard}`}>
-            <h2 className="font-bold text-base flex items-center gap-1.5"><Calendar className="w-4 h-4 text-amber-600" /> 2. Schedule Date, Coupon & Loyalty</h2>
+            <h2 className="font-bold text-base flex items-center gap-1.5"><Calendar className="w-4 h-4 text-amber-600" /> 2. Schedule Date & Coupon</h2>
             <div className="grid sm:grid-cols-2 gap-3">
               <input type="date" min={todayISO()} value={scheduledDate} onChange={(e) => setScheduledDate(e.target.value)} className={`px-3 py-2.5 rounded-xl border text-xs font-semibold ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`} />
               <select value={slot} onChange={(e) => setSlot(e.target.value)} className={`px-3 py-2.5 rounded-xl border text-xs font-semibold ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`}>
@@ -1929,22 +2157,15 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
             )}
           </div>
 
-          <div className={`rounded-3xl border p-6 space-y-3 ${glassCard}`}>
+          <div className={`rounded-3xl border p-6 space-y-2 ${glassCard}`}>
             <h2 className="font-bold text-base">3. Payment Method</h2>
-            <p className={`text-[11px] ${mutedText}`}>Demo mode: Production connects to Razorpay Checkout + server-side webhook signature verification.</p>
-            <button type="button" onClick={() => setPaymentMethod('Online (UPI)')} className={`w-full text-left p-4 rounded-2xl border-2 ${paymentMethod === 'Online (UPI)' ? 'border-amber-500 bg-amber-500/10' : 'border-amber-500/15'}`}>
-              <div className="flex justify-between items-center font-bold text-sm"><span><CreditCard className="w-4 h-4 inline mr-1.5" /> Pay Now (UPI / Razorpay)</span><span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px]">PRIORITY #1</span></div>
-              {paymentMethod === 'Online (UPI)' && (
-                <input value={utr} onChange={(e) => setUtr(e.target.value)} placeholder="Reference / UTR (Demo simulation)" className="mt-3 w-full px-3 py-2 rounded-xl border border-stone-300 bg-white text-stone-900 text-xs" />
-              )}
-            </button>
-            <button type="button" onClick={() => setPaymentMethod('Pay at Pickup / COD')} className={`w-full text-left p-4 rounded-2xl border-2 ${paymentMethod === 'Pay at Pickup / COD' ? 'border-stone-500 bg-stone-500/10' : 'border-amber-500/15'}`}>
-              <div className="flex justify-between items-center font-bold text-sm"><span><Banknote className="w-4 h-4 inline mr-1.5" /> Pay at Pickup / COD</span><span className="text-[10px] opacity-70">Standard Queue</span></div>
-            </button>
+            <div className="p-4 rounded-2xl border-2 border-amber-500 bg-amber-500/10 flex justify-between items-center font-bold text-sm">
+              <span><Banknote className="w-4 h-4 inline mr-1.5" /> Pay at Pickup / Cash on Delivery (COD)</span>
+              <span className="text-[10px] px-2 py-0.5 rounded-full bg-emerald-600 text-white">LIVE</span>
+            </div>
           </div>
         </div>
 
-        {/* Sticky Order Summary */}
         <div className={`rounded-3xl border p-6 space-y-4 h-fit lg:sticky lg:top-24 ${glassCard}`}>
           <h3 className="font-bold text-base">Order Summary</h3>
           <div className="space-y-2 text-xs">
@@ -1965,7 +2186,7 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
             <div className="flex justify-between text-base font-extrabold pt-2"><span>Total</span><span>₹{grandTotal}</span></div>
           </div>
           <button type="submit" className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-600 to-amber-700 text-white font-bold text-sm shadow-lg">
-            Place Order • ₹{grandTotal}
+            Place COD Order • ₹{grandTotal}
           </button>
         </div>
       </form>
@@ -1975,7 +2196,7 @@ function CheckoutPage({ items, isDirectBuy, customer, orders, onAddAddress, onBa
 
 function OrderSuccessPage({ order, onTrack, onContinue, glassCard, mutedText }) {
   const waText = encodeURIComponent(
-    `*A V Bakery & Confectionary*\nOrder ID: ${order.id}\nDate/Slot: ${order.scheduledDate} (${order.slot})\nPriority: ${order.isPriority ? 'PRIORITY #1' : 'Standard'}\nArea: ${order.areaLabel}\nTotal: ₹${order.total}\nItems: ${order.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}`
+    `*A V Bakery & Confectionary*\nOrder ID: ${order.id}\nDate/Slot: ${order.scheduledDate} (${order.slot})\nArea: ${order.areaLabel}\nTotal: ₹${order.total}\nItems: ${order.items.map((i) => `${i.qty}x ${i.name}`).join(', ')}`
   );
 
   return (
@@ -1986,7 +2207,6 @@ function OrderSuccessPage({ order, onTrack, onContinue, glassCard, mutedText }) 
         </div>
         <h1 className="font-serif-display text-3xl font-bold">Order Confirmed!</h1>
         <p className="text-sm text-white/90 mt-1 font-mono">{order.id}</p>
-        {order.isPriority && <span className="mt-3 inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-400 text-[#2C1A12] text-xs font-extrabold priority-pulse"><Flame className="w-3.5 h-3.5" /> PRIORITY #1</span>}
       </div>
 
       <div id="printable-receipt" className={`rounded-3xl border p-6 text-left font-mono text-xs space-y-2 ${glassCard}`}>
@@ -2007,9 +2227,6 @@ function OrderSuccessPage({ order, onTrack, onContinue, glassCard, mutedText }) 
             </div>
           ))}
         </div>
-        {order.comboDiscount > 0 && <div className="flex justify-between text-emerald-600"><span>Combo Discount:</span><span>-₹{order.comboDiscount}</span></div>}
-        {order.discount > 0 && <div className="flex justify-between text-emerald-600"><span>Coupon ({order.couponCode}):</span><span>-₹{order.discount}</span></div>}
-        {order.loyaltyRedeemed > 0 && <div className="flex justify-between text-amber-600"><span>Loyalty Redeemed:</span><span>-₹{order.loyaltyRedeemed}</span></div>}
         <div className="flex justify-between"><span>Delivery Fee:</span><span>₹{order.deliveryFee}</span></div>
         <div className="flex justify-between"><span>GST (5%):</span><span>₹{order.tax}</span></div>
         <div className="text-right font-bold text-sm pt-1">TOTAL: ₹{order.total}</div>
@@ -2018,7 +2235,7 @@ function OrderSuccessPage({ order, onTrack, onContinue, glassCard, mutedText }) 
       <div className="flex flex-wrap justify-center gap-3">
         <button onClick={() => window.print()} className="px-4 py-2.5 rounded-xl bg-stone-900 text-white text-xs font-bold flex items-center gap-1.5"><Printer className="w-4 h-4" /> Print PDF / KOT</button>
         <a href={`https://wa.me/91${order.customerPhone}?text=${waText}`} target="_blank" rel="noreferrer" className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold flex items-center gap-1.5"><Share2 className="w-4 h-4" /> WhatsApp Alert</a>
-        <button onClick={onTrack} className="px-4 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-bold">Track Order</button>
+        <button onClick={onTrack} className="px-4 py-2.5 rounded-xl bg-amber-600 text-white text-xs font-bold">View My Orders</button>
         <button onClick={onContinue} className={`px-4 py-2.5 rounded-xl border text-xs font-bold ${mutedText}`}>Back to Store</button>
       </div>
     </div>
@@ -2026,112 +2243,73 @@ function OrderSuccessPage({ order, onTrack, onContinue, glassCard, mutedText }) 
 }
 
 // ==========================================
-// MY ORDERS PAGE (BUG FIX #1: STRICT CUSTOMER PRIVACY)
+// MY ORDERS PAGE (REAL SUPABASE ORDERS, NO DEMO LOGIN)
 // ==========================================
 
-function MyOrdersPage({ customer, customers, orders, onLogin, onLogout, onReorder, onViewInvoice, darkMode, glassCard, mutedText }) {
-  const [lookupId, setLookupId] = useState('');
-  const [lookupPhone, setLookupPhone] = useState('');
-  const [lookupError, setLookupError] = useState('');
-  const [foundOrder, setFoundOrder] = useState(null);
-
-  const handleLookup = (e) => {
-    e.preventDefault();
-    setLookupError('');
-    setFoundOrder(null);
-    const cleanPhone = lookupPhone.replace(/\D/g, '');
-    const match = orders.find(
-      (o) => o.id.toLowerCase() === lookupId.trim().toLowerCase() && o.customerPhone === cleanPhone
+function MyOrdersPage({ authSession, liveOrders, onGoLogin, onLogout, onReorder, glassCard, mutedText }) {
+  if (!authSession?.user) {
+    return (
+      <div className={`max-w-md mx-auto my-10 rounded-3xl border p-8 text-center space-y-4 shadow-xl ${glassCard}`}>
+        <Lock className="w-10 h-10 mx-auto text-amber-600" />
+        <h1 className="font-serif-display text-2xl font-bold">My Orders</h1>
+        <p className={`text-xs ${mutedText}`}>Please log in to view your orders and live delivery status.</p>
+        <button onClick={onGoLogin} className="w-full py-3 rounded-2xl bg-amber-600 hover:bg-amber-700 text-white font-bold text-sm shadow">
+          Login / Sign Up
+        </button>
+      </div>
     );
-    if (!match) {
-      setLookupError('No matching order found for that Order ID and 10-digit phone number.');
-      return;
-    }
-    setFoundOrder(match);
-  };
-
-  // Logged-in customer ONLY sees their own orders. Logged-out sees ZERO unless looked up!
-  const visibleOrders = customer
-    ? orders.filter((o) => o.customerId === customer.id || o.customerPhone === customer.phone)
-    : foundOrder
-      ? [foundOrder]
-      : [];
+  }
 
   return (
     <div className="space-y-6">
       <div className={`rounded-3xl border p-6 flex flex-wrap items-center justify-between gap-3 ${glassCard}`}>
         <div>
-          <h1 className="font-serif-display text-2xl font-bold">My Orders & Secure Tracking</h1>
+          <h1 className="font-serif-display text-2xl font-bold">My Live Orders</h1>
           <p className={`text-xs ${mutedText}`}>
-            {customer
-              ? `Signed in as ${customer.name} (${customer.phone}) • ${customer.loyaltyPoints} Loyalty Points`
-              : 'Your orders are private. Log in or verify with Order ID + Phone below.'}
+            Signed in as <strong>{authSession.profile?.full_name}</strong> ({authSession.profile?.phone})
           </p>
         </div>
-        {customer ? (
-          <button onClick={onLogout} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold flex items-center gap-1.5"><LogOut className="w-3.5 h-3.5" /> Log Out</button>
-        ) : (
-          <div className="flex flex-wrap gap-2">
-            {customers.slice(0, 2).map((c) => (
-              <button key={c.id} onClick={() => onLogin(c.id)} className="px-3 py-2 rounded-xl bg-amber-600 text-white text-xs font-bold">Demo Login: {c.name.split(' ')[0]}</button>
-            ))}
-          </div>
-        )}
+        <button onClick={onLogout} className="px-4 py-2 rounded-xl bg-red-600 text-white text-xs font-bold flex items-center gap-1.5">
+          <LogOut className="w-3.5 h-3.5" /> Logout
+        </button>
       </div>
 
-      {!customer && (
-        <form onSubmit={handleLookup} className={`rounded-3xl border p-6 space-y-3 ${glassCard}`}>
-          <h2 className="font-bold text-sm flex items-center gap-1.5"><Lock className="w-4 h-4 text-amber-600" /> Secure Order Lookup (Guests)</h2>
-          <div className="grid sm:grid-cols-3 gap-2.5">
-            <input value={lookupId} onChange={(e) => setLookupId(e.target.value)} placeholder="Order ID (e.g. AVB-20270101-4821K)" className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`} />
-            <input value={lookupPhone} onChange={(e) => setLookupPhone(e.target.value)} maxLength={10} placeholder="10-digit Phone Number" className={`px-3 py-2 rounded-xl border text-xs ${darkMode ? 'bg-black/30 border-amber-200/15' : 'bg-white border-amber-900/15'}`} />
-            <button type="submit" className="py-2 rounded-xl bg-[#2C1A12] text-amber-50 text-xs font-bold">Verify & Track</button>
-          </div>
-          {lookupError && <p className="text-xs text-red-500 font-bold">{lookupError}</p>}
-        </form>
-      )}
-
-      {visibleOrders.length === 0 ? (
+      {liveOrders.length === 0 ? (
         <div className={`text-center py-12 rounded-3xl border ${glassCard}`}>
-          <Lock className="w-8 h-8 mx-auto opacity-40 mb-2" />
-          <p className="text-sm font-bold">No orders displayed</p>
-          <p className={`text-xs mt-1 ${mutedText}`}>{customer ? 'You have not placed any orders yet.' : 'Sign in or enter your Order ID + Phone above.'}</p>
+          <Package className="w-8 h-8 mx-auto opacity-40 mb-2" />
+          <p className="text-sm font-bold">No orders yet</p>
+          <p className={`text-xs mt-1 ${mutedText}`}>Your placed orders will appear here automatically in real time.</p>
         </div>
       ) : (
         <div className="grid gap-4">
-          {visibleOrders.map((order) => {
-            const stepIndex = STATUS_FLOW.indexOf(order.status);
-            return (
-              <div key={order.id} className={`rounded-3xl border p-5 space-y-4 ${glassCard}`}>
-                <div className="flex flex-wrap justify-between items-center gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="font-mono font-extrabold text-sm">{order.id}</span>
-                    {order.isPriority && <span className="px-2 py-0.5 rounded-full bg-amber-500 text-white text-[10px] font-extrabold priority-pulse">PRIORITY #1</span>}
-                    {order.status === 'Cancelled' && <span className="px-2 py-0.5 rounded-full bg-red-600 text-white text-[10px] font-extrabold">CANCELLED ({order.refundStatus})</span>}
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <button onClick={() => onViewInvoice(order)} className="px-2.5 py-1.5 rounded-xl border text-[11px] font-bold">Invoice</button>
-                    <button onClick={() => onReorder(order)} className="px-2.5 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">Reorder</button>
-                    <span className="font-extrabold">₹{order.total}</span>
-                  </div>
+          {liveOrders.map((order) => (
+            <div key={order.id} className={`rounded-3xl border p-5 space-y-3 ${glassCard}`}>
+              <div className="flex flex-wrap justify-between items-center gap-2">
+                <div className="flex items-center gap-2">
+                  <span className="font-mono font-extrabold text-sm">{order.order_code || order.id}</span>
+                  <span className="px-2.5 py-0.5 rounded-full bg-amber-500/15 text-amber-600 text-[10px] font-extrabold uppercase">
+                    {order.status}
+                  </span>
                 </div>
-                {order.status !== 'Cancelled' && (
-                  <div className="flex items-center justify-between relative pt-2">
-                    <div className="absolute top-5 left-0 right-0 h-1 bg-amber-500/20 rounded-full" />
-                    <div className="absolute top-5 left-0 h-1 bg-emerald-500 rounded-full transition-all" style={{ width: `${Math.max(0, (stepIndex / 3) * 100)}%` }} />
-                    {STATUS_FLOW.map((st, idx) => (
-                      <div key={st} className="relative z-10 flex flex-col items-center gap-1">
-                        <div className={`w-6 h-6 rounded-full flex items-center justify-center text-[10px] font-bold border-2 ${idx <= stepIndex ? 'bg-emerald-600 border-emerald-600 text-white' : darkMode ? 'bg-[#1D1511] border-amber-200/25' : 'bg-white border-amber-900/20'}`}>
-                          {idx <= stepIndex ? <Check className="w-3 h-3" /> : idx + 1}
-                        </div>
-                        <span className="text-[10px] font-bold">{st}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
+                <div className="flex items-center gap-2">
+                  <button onClick={() => onReorder(order)} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-[11px] font-bold">
+                    Reorder
+                  </button>
+                  <span className="font-extrabold">₹{order.total_amount}</span>
+                </div>
               </div>
-            );
-          })}
+              <div className={`text-xs ${mutedText}`}>
+                {order.fulfillment_type} • {order.scheduled_date} {order.scheduled_slot ? `(${order.scheduled_slot})` : ''}
+              </div>
+              {order.order_items?.length > 0 && (
+                <div className="text-xs border-t border-amber-500/15 pt-2 space-y-1">
+                  {order.order_items.map((it, idx) => (
+                    <div key={idx}>• {it.quantity}× {it.product_name} {it.variant ? `(${it.variant})` : ''} — ₹{it.unit_price * it.quantity}</div>
+                  ))}
+                </div>
+              )}
+            </div>
+          ))}
         </div>
       )}
     </div>
@@ -2139,17 +2317,17 @@ function MyOrdersPage({ customer, customers, orders, onLogin, onLogout, onReorde
 }
 
 // ==========================================
-// OWNER / MANAGER / CASHIER PORTAL
+// OWNER / STAFF PORTAL (STRICTLY LOCKED TO OWNER ACCOUNT)
 // ==========================================
 
 function OwnerPortalView({
-  ownerAuth, setOwnerAuth, ownerTab, setOwnerTab, storePaused, setStorePaused,
+  authSession, isStaffUser, liveOrders, onRefreshLiveOrders, onGoLogin, onLogout,
+  ownerTab, setOwnerTab, storePaused, setStorePaused,
   orders, setOrders, customers, offlineSales, setOfflineSales, expenses, setExpenses,
   products, setProducts, deductStock, restoreStock, soundEnabled, setSoundEnabled, showToast,
   darkMode, glassCard, mutedText
 }) {
-  const [roleChoice, setRoleChoice] = useState('owner');
-  const [reportRange, setReportRange] = useState('monthly'); // daily | weekly | monthly
+  const [reportRange, setReportRange] = useState('monthly');
   const [cancelOrderId, setCancelOrderId] = useState(null);
   const [cancelReason, setCancelReason] = useState('');
   const [restoreOnCancel, setRestoreOnCancel] = useState(true);
@@ -2166,33 +2344,42 @@ function OwnerPortalView({
   const [expAmt, setExpAmt] = useState('');
   const [expNote, setExpNote] = useState('');
 
-  if (!ownerAuth.loggedIn) {
+  if (!authSession?.user) {
     return (
       <div className={`max-w-md mx-auto my-10 rounded-3xl border shadow-xl p-8 text-center space-y-5 ${glassCard}`}>
-        <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#2C1A12] to-[#7A4B2A] flex items-center justify-center text-amber-100"><ShieldCheck className="w-8 h-8" /></div>
-        <h1 className="font-serif-display text-2xl font-bold">Staff Portal (RBAC Demo)</h1>
-        <p className={`text-[11px] ${mutedText}`}>Production deployments enforce Owner / Manager / Cashier accounts via Supabase Auth + PostgreSQL RLS policies.</p>
-        <div className="grid grid-cols-3 gap-2">
-          {['owner', 'manager', 'cashier'].map((r) => (
-            <button key={r} onClick={() => setRoleChoice(r)} className={`py-2.5 rounded-xl text-xs font-bold border capitalize ${roleChoice === r ? 'bg-[#2C1A12] text-amber-50' : 'border-amber-500/20'}`}>{r}</button>
-          ))}
+        <div className="w-16 h-16 mx-auto rounded-2xl bg-gradient-to-br from-[#2C1A12] to-[#7A4B2A] flex items-center justify-center text-amber-100">
+          <ShieldCheck className="w-8 h-8" />
         </div>
-        <button
-          onClick={() => {
-            setOwnerAuth({ loggedIn: true, role: roleChoice });
-            setOwnerTab(ROLE_PERMISSIONS[roleChoice].tabs[0]);
-            showToast(`Unlocked ${roleChoice.toUpperCase()} workspace.`);
-          }}
-          className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold text-sm shadow"
-        >
-          Enter as {roleChoice.toUpperCase()}
+        <h1 className="font-serif-display text-2xl font-bold">Owner Portal</h1>
+        <p className={`text-xs ${mutedText}`}>
+          Restricted access. Please log in with the authorized shop owner account to view and manage live orders.
+        </p>
+        <button onClick={onGoLogin} className="w-full py-3.5 rounded-2xl bg-gradient-to-r from-amber-500 to-orange-500 text-white font-bold text-sm shadow">
+          Login as Owner
         </button>
       </div>
     );
   }
 
-  const allowedTabs = ROLE_PERMISSIONS[ownerAuth.role]?.tabs || ['kds'];
-  const isOwner = ownerAuth.role === 'owner';
+  if (!isStaffUser) {
+    return (
+      <div className={`max-w-md mx-auto my-10 rounded-3xl border shadow-xl p-8 text-center space-y-4 ${glassCard}`}>
+        <Ban className="w-12 h-12 mx-auto text-rose-500" />
+        <h1 className="font-serif-display text-2xl font-bold">Access Denied</h1>
+        <p className={`text-xs ${mutedText}`}>
+          You are logged in as <strong>{authSession.profile?.full_name}</strong> ({authSession.profile?.role}).
+          Only the shop owner account can access the Staff Portal.
+        </p>
+        <button onClick={onLogout} className="w-full py-3 rounded-2xl bg-rose-600 text-white font-bold text-sm">
+          Logout & Switch Account
+        </button>
+      </div>
+    );
+  }
+
+  const userRole = authSession.profile?.role || 'owner';
+  const allowedTabs = ROLE_PERMISSIONS[userRole]?.tabs || ['live'];
+  const isOwner = userRole === 'owner';
 
   const rangeDays = reportRange === 'daily' ? 1 : reportRange === 'weekly' ? 7 : 30;
   const cutoff = Date.now() - rangeDays * 86400000;
@@ -2206,6 +2393,17 @@ function OwnerPortalView({
   const netProfit = totalOnline + totalOffline - totalExpenses;
 
   const lowStockItems = products.filter((p) => p.stock <= 5);
+
+  const handleLiveStatusChange = async (orderId, newStatus) => {
+    try {
+      const reason = newStatus === 'cancelled' ? 'Rejected by shop owner' : null;
+      await updateOrderStatus(orderId, newStatus, reason);
+      await onRefreshLiveOrders();
+      showToast(`Order updated to ${newStatus}`);
+    } catch (err) {
+      showToast(err.message || 'Failed to update status', 'error');
+    }
+  };
 
   const handleConfirmCancel = () => {
     const target = orders.find((o) => o.id === cancelOrderId);
@@ -2232,7 +2430,7 @@ function OwnerPortalView({
     <div className="space-y-6">
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 bg-gradient-to-r from-[#2C1A12] to-[#5C3A21] text-amber-50 p-6 rounded-3xl shadow-lg">
         <div>
-          <div className="text-[11px] font-bold text-amber-300 uppercase">{ROLE_PERMISSIONS[ownerAuth.role].label}</div>
+          <div className="text-[11px] font-bold text-amber-300 uppercase">{ROLE_PERMISSIONS[userRole]?.label || userRole}</div>
           <h1 className="font-serif-display text-2xl font-bold">Bakery Command Center</h1>
         </div>
         <div className="flex flex-wrap gap-2">
@@ -2241,12 +2439,11 @@ function OwnerPortalView({
               {storePaused ? <><PlayCircle className="w-4 h-4" /> Resume Store</> : <><PauseCircle className="w-4 h-4" /> Pause Store</>}
             </button>
           )}
-          <button onClick={() => { playOrderChime(); showToast('Test Priority #1 chime played!'); }} className="px-3 py-2 rounded-xl bg-amber-500 text-[#2C1A12] text-xs font-bold flex items-center gap-1"><Bell className="w-4 h-4" /> Chime</button>
-          <button onClick={() => setOwnerAuth({ loggedIn: false, role: 'owner' })} className="px-3 py-2 rounded-xl bg-white/15 text-xs font-bold">Switch Role / Lock</button>
+          <button onClick={() => { playOrderChime(); showToast('Test Priority chime played!'); }} className="px-3 py-2 rounded-xl bg-amber-500 text-[#2C1A12] text-xs font-bold flex items-center gap-1"><Bell className="w-4 h-4" /> Chime</button>
+          <button onClick={onLogout} className="px-3 py-2 rounded-xl bg-white/15 text-xs font-bold flex items-center gap-1"><LogOut className="w-3.5 h-3.5" /> Logout</button>
         </div>
       </div>
 
-      {/* Low-Stock Alert Strip */}
       {lowStockItems.length > 0 && (
         <div className="p-3 rounded-2xl bg-orange-500/15 border border-orange-500/30 text-xs font-bold flex flex-wrap items-center gap-2 text-orange-600">
           <AlertCircle className="w-4 h-4 shrink-0" />
@@ -2254,11 +2451,11 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* Tabs */}
       <div className={`flex flex-wrap gap-1.5 p-1.5 rounded-2xl border ${glassCard}`}>
         {[
+          { id: 'live', label: `Live Orders (${liveOrders.length})`, icon: Flame },
           { id: 'kds', label: 'Kitchen Display (KDS)', icon: ChefHat },
-          { id: 'queue', label: 'Orders', icon: Package },
+          { id: 'queue', label: 'Local Demo Orders', icon: Package },
           { id: 'pos', label: 'Offline POS', icon: Banknote },
           { id: 'batch', label: 'Inventory & Batch', icon: Store },
           { id: 'customers', label: 'Customers', icon: Users },
@@ -2274,6 +2471,51 @@ function OwnerPortalView({
           );
         })}
       </div>
+
+      {/* LIVE SUPABASE ORDERS TAB */}
+      {ownerTab === 'live' && (
+        <div className="space-y-3">
+          {liveOrders.length === 0 ? (
+            <div className={`p-8 text-center rounded-3xl border text-xs ${mutedText} ${glassCard}`}>
+              No live customer orders yet. Place a COD order from a customer account to see it appear here instantly!
+            </div>
+          ) : (
+            liveOrders.map((order) => (
+              <div key={order.id} className={`rounded-3xl border p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3 ${glassCard}`}>
+                <div className="space-y-1">
+                  <div className="font-mono font-extrabold text-sm">
+                    {order.order_code || order.id} — ₹{order.total_amount} ({order.fulfillment_type})
+                  </div>
+                  <div className={`text-xs ${mutedText}`}>
+                    {order.customer_name} • {order.customer_phone} • Status: <strong className="uppercase text-amber-600">{order.status}</strong>
+                  </div>
+                  {order.order_items?.length > 0 && (
+                    <div className="text-xs pt-1">
+                      {order.order_items.map((it, idx) => (
+                        <span key={idx} className="mr-3">• {it.quantity}× {it.product_name}</span>
+                      ))}
+                    </div>
+                  )}
+                </div>
+                <div className="flex flex-wrap gap-1.5">
+                  {order.status === 'pending' && (
+                    <>
+                      <button onClick={() => handleLiveStatusChange(order.id, 'preparing')} className="px-3 py-1.5 rounded-xl bg-emerald-600 text-white text-xs font-bold">Accept</button>
+                      <button onClick={() => handleLiveStatusChange(order.id, 'cancelled')} className="px-3 py-1.5 rounded-xl bg-rose-600 text-white text-xs font-bold">Reject</button>
+                    </>
+                  )}
+                  {order.status === 'preparing' && (
+                    <button onClick={() => handleLiveStatusChange(order.id, 'ready')} className="px-3 py-1.5 rounded-xl bg-amber-600 text-white text-xs font-bold">Mark Ready</button>
+                  )}
+                  {order.status === 'ready' && (
+                    <button onClick={() => handleLiveStatusChange(order.id, 'completed')} className="px-3 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold">Complete</button>
+                  )}
+                </div>
+              </div>
+            ))
+          )}
+        </div>
+      )}
 
       {/* KDS TAB */}
       {ownerTab === 'kds' && (
@@ -2341,7 +2583,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* CANCEL / REFUND MODAL */}
       {cancelOrderId && (
         <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-sm flex items-center justify-center p-4">
           <div className={`w-full max-w-md rounded-3xl border p-6 space-y-4 ${glassCard}`}>
@@ -2359,7 +2600,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* REFUNDS LOG TAB */}
       {ownerTab === 'refunds' && (
         <div className="space-y-3">
           {orders.filter((o) => o.status === 'Cancelled').length === 0 ? (
@@ -2375,7 +2615,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* CUSTOMER DATABASE TAB */}
       {ownerTab === 'customers' && (
         <div className="grid gap-3">
           {customers.map((c) => {
@@ -2409,7 +2648,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* OFFLINE POS */}
       {ownerTab === 'pos' && (
         <div className={`rounded-3xl border p-6 space-y-4 max-w-md ${glassCard}`}>
           <h3 className="font-bold">Offline Counter Sale (Auto-Deducts Stock)</h3>
@@ -2433,7 +2671,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* INVENTORY & MORNING BATCH */}
       {ownerTab === 'batch' && (
         <div className="space-y-4">
           <div className={`rounded-3xl border p-5 flex flex-wrap justify-between items-center gap-3 ${glassCard}`}>
@@ -2490,7 +2727,6 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* PROFIT & EXPENSE REPORTS */}
       {ownerTab === 'reports' && (
         <div className="space-y-5">
           <div className="flex flex-wrap justify-between items-center gap-2">
@@ -2556,29 +2792,10 @@ function OwnerPortalView({
         </div>
       )}
 
-      {/* BACKEND & DEPLOY SPECS TAB */}
       {ownerTab === 'specs' && (
         <div className={`rounded-3xl border p-6 space-y-4 text-xs leading-relaxed ${glassCard}`}>
           <h3 className="font-bold text-base flex items-center gap-2"><Database className="w-5 h-5 text-amber-600" /> Production Backend Architecture (Supabase + Razorpay)</h3>
-          <p className={mutedText}>To take this live across multiple phones/laptops with real payments and strict security, connect this frontend to the following free-tier stack:</p>
-          <div className="grid md:grid-cols-2 gap-4">
-            <div className={`p-4 rounded-2xl border ${darkMode ? 'bg-black/25 border-amber-200/10' : 'bg-amber-50/50 border-amber-900/10'}`}>
-              <div className="font-bold mb-1">1. Supabase PostgreSQL + Realtime</div>
-              <ul className="list-disc pl-4 space-y-1 opacity-85">
-                <li>Tables: <code>profiles</code> (role: owner/manager/cashier/customer), <code>products</code>, <code>orders</code>, <code>order_items</code>, <code>reviews</code>, <code>expenses</code>.</li>
-                <li>Row-Level Security (RLS): Customers only read/insert their own orders; staff roles read/update via JWT claim.</li>
-                <li>Atomic Stock RPC: <code>deduct_stock_atomic(product_id, qty)</code> prevents overselling.</li>
-              </ul>
-            </div>
-            <div className={`p-4 rounded-2xl border ${darkMode ? 'bg-black/25 border-amber-200/10' : 'bg-amber-50/50 border-amber-900/10'}`}>
-              <div className="font-bold mb-1">2. Razorpay + Phone OTP + WhatsApp</div>
-              <ul className="list-disc pl-4 space-y-1 opacity-85">
-                <li>Create Razorpay orders inside a Supabase Edge Function.</li>
-                <li>Verify HMAC-SHA256 webhook signature before marking <code>payment_status = 'Paid'</code>.</li>
-                <li>Use Firebase Phone Auth or Supabase Auth OTP for real Indian mobile login.</li>
-              </ul>
-            </div>
-          </div>
+          <p className={mutedText}>Live orders, authentication, and owner role permissions are connected via Supabase PostgreSQL + Realtime.</p>
         </div>
       )}
     </div>

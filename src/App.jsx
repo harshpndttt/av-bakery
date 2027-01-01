@@ -526,7 +526,7 @@ const INITIAL_ORDERS = [
     ],
     subtotal: 570,
     comboDiscount: 0,
-    couponCode: '',
+    couponCode: '',useState,
     discount: 0,
     loyaltyRedeemed: 0,
     deliveryFee: 35,
@@ -1192,7 +1192,7 @@ export default function App() {
           </div>
         )}
       </main>
-
+       <LiveSupabasePanel cart={cart} onClearCart={() => setCart([])} />
       <footer className={`border-t py-6 px-4 text-center text-xs ${darkMode ? 'border-amber-200/10 bg-black/20 text-amber-100/60' : 'border-amber-900/10 bg-white/60 text-amber-900/70'}`}>
         <p className="font-semibold">A V Bakery & Confectionary • Township, Mathura (UP 281006)</p>
         <p className="mt-1">100% Pure Eggless Options • Open Daily 8:00 AM – 10:00 PM • +91 98765 43210</p>
@@ -2581,7 +2581,6 @@ function OwnerPortalView({
           </div>
         </div>
       )}
-      <LiveSupabasePanel />
     </div>
   );
 }
